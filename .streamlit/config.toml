@@ -1,0 +1,11 @@
+[server]
+# 업로드 파일 하나의 최대 크기(MB). 동맹 통계 CSV는 보통 수십 KB다.
+maxUploadSize = 1
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# 오류가 나도 접속자에게 내부 코드와 경로를 보여주지 않는다.
+showErrorDetails = "none"
+toolbarMode = "minimal"

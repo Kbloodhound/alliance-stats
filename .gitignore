@@ -1,0 +1,28 @@
+# 실제 데이터 (절대 커밋 금지)
+*.csv
+*.CSV
+data/
+demo_data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# 비밀값
+.streamlit/secrets.toml
+.env
+.env.*
+
+# 파이썬
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 편집기 / 운영체제
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
