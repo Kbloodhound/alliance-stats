@@ -231,7 +231,8 @@ export interface ResetCheck { start: number; end: number; matches: boolean }
 
 /** '이번 주' 값이 여러 명에게서 함께 줄어든 구간과, 그 안에 설정된 초기화 시각이 들어 있는지 */
 export function checkWeekReset(ds: Dataset, resetDay: number, hour: number): ResetCheck[] {
-  return commonDrops(ds.records, ds.times, 0).map(([a, b]) => {
+  // 시즌이 초기화되면 '이번 주' 값도 함께 0이 되므로, 그 구간으로는 주간 초기화 시각을 따지지 않는다.
+  return commonDrops(ds.records, ds.times, 0).filter(([a, b]) => !ds.resets.some(([x, y]) => x === a && y === b)).map(([a, b]) => {
     let moment = dayStart(a) - ((weekday(a) - resetDay + 7) % 7) * DAY + hour * HOUR;
     while (moment <= a) moment += 7 * DAY;
     return { start: a, end: b, matches: moment <= b };

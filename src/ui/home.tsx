@@ -7,22 +7,36 @@ import { METRICS, type Metric, weekCol } from '../core/schema';
 import { fmt, HOUR, nowKst } from '../core/time';
 import { Chips, Empty, PersonName, PickBox, UploadButton, useApp } from './common';
 import { Controls, MetricChips, PeriodStepper } from './controls';
+import { SeasonNotice } from './season';
 import { judgeView, type PersonRow, type Result, type Scope } from './scope';
 import { Table } from './table';
-import { ago, basisText, compared, noteText, num, signed, stopped, VERDICT } from './words';
+import { ago, basisText, compared, noteText, num, signed, stopped, verdictWords } from './words';
 
 export function Home() {
-  const { ds, state } = useApp();
-  const last = state.files.filter((f) => f.on).at(-1);
+  const { ds, state, season, files } = useApp();
+  const used = files.filter((f) => f.on), last = used.at(-1), previous = state.marks.at(-1);
+  if (season.archived) {
+    return (
+      <>
+        <section class="card">
+          {last ? <><h2>‘{season.name}’의 마지막 자료 <b>{fmt(last.t)}</b></h2><p class="sub">{last.people}명 · 자료 {used.length}개 · 보관 중이라 지워지지 않아요.</p></> : <><h2>‘{season.name}’에는 아직 자료가 없어요</h2><p class="sub">이 시즌의 파일이나 묶음 파일을 올리면 여기에 들어와요.</p></>}
+        </section>
+        {ds && ds.times.length >= 2 && <><Watch /><Controls title="다른 때를 볼까요?" metric={false} /><News ds={ds} /></>}
+        {ds && ds.times.length < 2 && <section class="card"><p>이 시즌에는 파일이 하나뿐이라 얼마나 늘었는지는 알 수 없어요.</p><Zero ds={ds} /></section>}
+      </>
+    );
+  }
   return (
     <>
       <section class={`card upload${ds ? '' : ' first'}`}>
         <div>
-          {last ? <><h2>가장 최근 자료 <b>{fmt(last.t)}</b></h2><p>{last.people}명 · {ago((nowKst() - last.t) / HOUR)} · 모두 {state.files.filter((f) => f.on).length}개</p></>
+          {last ? <><h2>가장 최근 자료 <b>{fmt(last.t)}</b></h2><p>{last.people}명 · {ago((nowKst() - last.t) / HOUR)} · 모두 {used.length}개</p></>
+            : previous ? <><h2>새 시즌의 첫 파일을 올려 주세요</h2><p>‘{previous.name}’은(는) 잘 보관했어요. 위의 ‘시즌 고르기’에서 언제든 볼 수 있어요.</p></>
             : <><h2>게임에서 받은 CSV 파일을 올려 주세요</h2><p>올리면 바로 분석이 시작돼요. 여러 개를 한 번에 올려도 돼요.</p></>}
         </div>
         <div class="upload-act"><UploadButton big /><span class="hint drop-hint">또는 파일을 이 화면 아무 데나 끌어다 놓으세요</span></div>
       </section>
+      <SeasonNotice />
       {ds && <Notices ds={ds} />}
       {ds && (ds.times.length < 2 ? <OneFile ds={ds} /> : <><Watch /><Controls title="다른 때를 볼까요?" metric={false} /><News ds={ds} /></>)}
     </>
@@ -41,11 +55,12 @@ function OneFile({ ds }: { ds: Dataset }) {
 
 /** 이번 주 값이 0인 사람 */
 function Zero({ ds }: { ds: Dataset }) {
+  const { season } = useApp();
   const [metric, setMetric] = useState<Metric>('전공');
   const all = latest(ds), rows = all.filter((r) => value(r, weekCol(metric)) === 0);
   return (
     <>
-      <h3>이번 주에 아직 0인 사람</h3>
+      <h3>{season.archived ? '마지막 주에 0이었던 사람' : '이번 주에 아직 0인 사람'}</h3>
       <Chips<Metric> label="무엇이 0인지" small options={METRICS.map((m) => [m, `${m} ${all.filter((r) => value(r, weekCol(m)) === 0).length}명`] as const)} value={metric} onPick={setMetric} />
       <p class="names">{rows.length ? rows.map((r) => <PersonName key={r.member} name={r.member} note={r.guild} />) : '아무도 없어요.'}</p>
     </>
@@ -53,8 +68,8 @@ function Zero({ ds }: { ds: Dataset }) {
 }
 
 function Watch() {
-  const { ds, scope, choice } = useApp();
-  if (!scope || 'error' in scope) return <section class="card"><h2>지금 챙겨볼 사람</h2><Empty>{scope?.error}</Empty></section>;
+  const { ds, season, scope, choice } = useApp(), title = season.archived ? '시즌 끝 무렵 눈에 띈 사람' : '지금 챙겨볼 사람';
+  if (!scope || 'error' in scope) return <section class="card"><h2>{title}</h2><Empty>{scope?.error}</Empty></section>;
   const result = judgeView(ds!, scope, choice.metric);
   const keep = (guild: string) => !choice.guilds.length || choice.guilds.includes(guild);
   const idle = currentIdle(ds!, choice.stopHours).filter((r) => keep(r.guild));
@@ -66,8 +81,8 @@ function Watch() {
   const silent = rows.length > 0 && rows.every((r) => r.verdict === 'lack' || r.verdict === 'partial');
   const reasonRow = rows.find((r) => r.note);
   return (
-    <section class="card watch" aria-label="지금 챙겨볼 사람">
-      <div class="watch-head"><h2>지금 챙겨볼 사람</h2><MetricChips /></div>
+    <section class="card watch" aria-label={title}>
+      <div class="watch-head"><h2>{title}</h2><MetricChips /></div>
       <p class="sub"><PeriodStepper scope={scope} /> 동안 번 <b>{choice.metric}</b>을 각자의 평소와 견줬어요.
         {Number.isFinite(result.allyChange) && <> 동맹 전체는 평소보다 <b>{signed(result.allyChange)}</b>.</>}</p>
       {silent && <p class="notice">{reasonRow && noteText(reasonRow, scope.params.minHistory)}</p>}
@@ -117,6 +132,7 @@ function Person({ row, result, scope }: { row: PersonRow; result: Result; scope:
 
 /** 판정의 숫자 근거. 눌렀을 때만 보인다. */
 export function Why({ row, result, scope }: { row: PersonRow; result: Result; scope: Scope }) {
+  const { season } = useApp(), VERDICT = verdictWords(season.archived);
   const times = (z: number) => `${Math.abs(z).toFixed(1)}배`;
   return (
     <ul class="why">
@@ -139,7 +155,7 @@ const NEWS: [EventType[], string][] = [
 ];
 
 function News({ ds }: { ds: Dataset }) {
-  const { scope, choice } = useApp();
+  const { season, scope, choice } = useApp();
   const events = useMemo(() => findEvents(ds, { stopHours: choice.stopHours, powerPct: choice.powerPct }), [ds, choice.stopHours, choice.powerPct]);
   const [open, setOpen] = useState<string | null>(null);
   if (!scope || 'error' in scope) return null;
@@ -151,7 +167,7 @@ function News({ ds }: { ds: Dataset }) {
       {!groups.length ? <Empty>고른 기간에는 특별한 일이 없었어요.</Empty>
         : <Chips label="소식 종류" options={groups.map(([t, l]) => [t, `${t} ${new Set(l.map((e) => e.member)).size}`] as const)} value={open} onPick={(t) => setOpen(t === open ? null : t)} />}
       {shown.length > 0 && <EventTable events={shown} file={`소식_${open}`} key={open} />}
-      <details class="more"><summary>이번 주에 아직 0인 사람 보기</summary><Zero ds={ds} /></details>
+      <details class="more"><summary>{season.archived ? '마지막 주에 0이었던' : '이번 주에 아직 0인'} 사람 보기</summary><Zero ds={ds} /></details>
     </section>
   );
 }
@@ -168,13 +184,13 @@ const HIDE = 'alliance-not-same';
 const hidden = (): string[] => { try { return JSON.parse(localStorage.getItem(HIDE) ?? '[]'); } catch { return []; } };
 
 function Notices({ ds }: { ds: Dataset }) {
-  const { state, store, run, toast, go } = useApp();
+  const { state, files, store, run, toast, go } = useApp();
   const [skip, setSkip] = useState(hidden);
   const candidates = useMemo(() => renameCandidates(ds), [ds]);
   const wrong = useMemo(() => checkWeekReset(ds, state.settings.resetDay, state.settings.resetHour).filter((r) => !r.matches), [ds, state.settings]);
   const key = (c: { oldName: string; newName: string }) => `${c.oldName}\n${c.newName}`;
   const list = candidates.filter((c) => !skip.includes(key(c))).slice(0, 3);
-  const broken = state.files.filter((f) => f.on && f.broken);
+  const broken = files.filter((f) => f.on && f.broken);
   return (
     <>
       {list.map((c) => (

@@ -1,11 +1,12 @@
 import { render } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { buildDataset } from '../core/analysis';
-import { simulate } from '../core/demo';
-import { fmt, nowKst } from '../core/time';
+import { simulateSeasons } from '../core/demo';
+import { inSeason, seasonsOf } from '../core/season';
+import { DAY, fmt, fmtDay, nowKst } from '../core/time';
 import { FirestoreStore } from '../data/firestore';
 import { MemoryStore } from '../data/memory';
-import { PROBLEM_TEXT, type Problem, snapshotsOf, type State, type Store, StoreError } from '../data/store';
+import { loadedFrom, PROBLEM_TEXT, type Problem, snapshotsOf, type State, type Store, StoreError } from '../data/store';
 import { firebaseConfig } from '../firebase-config';
 import { type AppContext, type Ask, Context, Dialog, MAX_PICK, type Tab, type ToastItem } from './common';
 import { Guilds } from './guilds';
@@ -16,6 +17,7 @@ import { Ops } from './ops';
 import { People } from './people';
 import { configured, hasSavedRoom, keyFrom, openKey, readEntry, rememberRoom } from './room';
 import { type Choice, FIRST_CHOICE, resolveScope } from './scope';
+import { CloseDialog } from './season';
 import { Setup } from './setup';
 import { UploadDialog } from './upload';
 import '../style.css';
@@ -23,6 +25,9 @@ import '../style.css';
 declare const __EMULATOR__: string;
 
 const TABS: [Tab, string, string][] = [['home', '🏠', '홈'], ['people', '👥', '전체 명단'], ['ops', '⚔', '작계'], ['guilds', '🚩', '문벌'], ['manage', '📁', '자료 관리']];
+
+/** 지난 시즌을 고르면 마지막 45일치부터 받고, 더 앞은 필요할 때 받는다. */
+const RECENT = 45 * DAY;
 
 /** 여러 파일이 잇달아 들어올 때 매번 다시 계산하지 않도록 잠깐 모았다가 반영한다. */
 function useStore(store: Store): State {
@@ -50,8 +55,15 @@ function App({ store }: { store: Store }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]), [uploads, setUploads] = useState<{ id: number; files: File[] } | null>(null);
   const [question, setQuestion] = useState<(Ask & { answer: (yes: boolean) => void }) | null>(null);
   const next = useRef(1);
-  const ds = useMemo(() => buildDataset(snapshotsOf(state), state.links), [state.files, state.links, state.from]);
-  const scope = useMemo(() => (ds && ds.times.length > 1 ? resolveScope(ds, choice, state.tags, state.settings) : null), [ds, choice, state.tags, state.settings]);
+  const [seasonEnd, setSeasonEnd] = useState<number | null>(null), [closing, setClosing] = useState(false);
+  const seasons = useMemo(() => seasonsOf(state.marks), [state.marks]);
+  // 보던 시즌의 마감이 취소되면 현재 시즌으로 돌아온다.
+  const season = seasons.find((s) => s.until === seasonEnd) ?? seasons.at(-1)!;
+  const from = loadedFrom(state, season);
+  const files = useMemo(() => state.files.filter((f) => inSeason(season, f.t)), [state.files, season]);
+  // 다음 시즌에서 바꾼 이름이 지난 시즌 화면에 섞이지 않게, 그 시즌이 끝나기 전의 연결만 쓴다.
+  const ds = useMemo(() => buildDataset(snapshotsOf(state, season), state.links.filter((l) => l.at <= season.until)), [state.files, state.links, season, from]);
+  const scope = useMemo(() => (ds && ds.times.length > 1 ? resolveScope(ds, choice, state.tags, state.settings, season) : null), [ds, choice, state.tags, state.settings, season]);
 
   const toast: AppContext['toast'] = (text, more = {}) => {
     const id = next.current++;
@@ -69,9 +81,10 @@ function App({ store }: { store: Store }) {
   const needs = scope && !('error' in scope) ? scope.needs : choice.range === 'custom' ? choice.start : Infinity;
   useEffect(() => {
     if (state.phase !== 'ready' || !state.online || state.from === -Infinity) return;
-    const wanted = choice.range === 'all' ? -Infinity : needs;
-    if (wanted < state.from) void run(() => store.ensureFrom(wanted));
-  }, [needs, choice.range, state.online, state.phase, state.from]);
+    const first = season.after + 1000; // 시즌 경계보다 앞은 필요 없다
+    const wanted = Math.max(first, from === Infinity && season.archived ? season.until - RECENT : choice.range === 'all' ? -Infinity : needs);
+    if (wanted < from) void run(() => store.ensure(wanted, season.until + 1000));
+  }, [needs, choice.range, state.online, state.phase, from, season]);
   useEffect(() => { if (state.phase === 'ready' && !store.demo && state.online) rememberRoom(); }, [state.phase, state.online]);
 
   // 다른 사람이 올리거나 지우면 알려준다.
@@ -87,6 +100,17 @@ function App({ store }: { store: Store }) {
     }
     known.current = now;
   }, [state.files, state.online]);
+  // 다른 사람이 시즌을 나누거나 합치면 화면의 자료가 갑자기 바뀌므로 까닭을 알려준다.
+  const knownMarks = useRef<State['marks'] | null>(null);
+  useEffect(() => {
+    if (state.phase !== 'ready' || !state.online) return;
+    const before = knownMarks.current, now = state.marks;
+    knownMarks.current = now;
+    if (!before || JSON.stringify(before) === JSON.stringify(now) || store.changedHere(now)) return;
+    if (now.length > before.length) toast(`방금 ‘${now.at(-1)!.name}’이(가) 보관됐어요. 위의 ‘시즌 고르기’에서 볼 수 있어요.`);
+    else if (now.length < before.length) toast(`방금 ‘${before.at(-1)!.name}’의 마감이 취소됐어요.`);
+  }, [state.marks, state.phase, state.online]);
+
   // 화면 어디에 놓아도 올라간다.
   const [over, setOver] = useState(false), depth = useRef(0);
   const upload = (files: File[]) => setUploads({ id: next.current++, files });
@@ -111,7 +135,14 @@ function App({ store }: { store: Store }) {
   if (state.phase === 'loading') return <Splash text="자료를 받고 있어요… 처음에는 조금 걸려요." />;
 
   const context: AppContext = {
-    store, state, ds, choice, scope, picked, toast, run, upload,
+    store, state, season, files, from, ds, choice, scope, picked, toast, run, upload,
+    pickSeason: (end) => {
+      setSeasonEnd(end);
+      setPicked([]);
+      // 다른 시즌의 날짜로 고른 기간은 이 시즌에서는 비어 있으므로 처음 상태로 되돌린다.
+      setChoice((c) => ({ ...c, target: null, range: c.range === 'custom' ? '7d' : c.range, compare: c.compare === 'custom' ? 'prev' : c.compare, compareStart: 0, compareEnd: 0 }));
+    },
+    startClose: () => setClosing(true),
     choose: (patch) => setChoice((c) => ({ ...c, ...patch })),
     pick: (name) => {
       if (picked.includes(name)) setPicked(picked.filter((x) => x !== name));
@@ -130,8 +161,17 @@ function App({ store }: { store: Store }) {
       </header>
       {store.demo && <p class="demo" data-testid="demo"><b>체험용 가상 자료</b>예요. 올리거나 지워도 저장되지 않고, 새로고침하면 처음으로 돌아가요. {!configured && <a href="#setup">사이트 주인이라면 여기서 설정하세요</a>}{configured && <a href={location.pathname}>체험 끝내기</a>}</p>}
       {!state.online && !store.demo && <p class="offline" role="alert">{state.problem === 'quota' ? PROBLEM_TEXT.quota : '연결이 끊겼어요. 이 기기에 보관한 자료를 보여드리고 있어요. 연결되면 저절로 최신으로 바뀌어요.'}</p>}
-      <main>
-        {tab.tab === 'home' && <Home />}{tab.tab === 'people' && <People />}{tab.tab === 'ops' && <Ops />}{tab.tab === 'guilds' && <Guilds />}
+      {state.marks.length > 0 && (
+        <div class={`season${season.archived ? ' past' : ''}`} data-testid="season">
+          {season.archived && <p><span aria-hidden="true">📦 </span>지난 시즌 <b>‘{season.name}’</b>을(를) 보고 있어요.</p>}
+          <label>시즌 고르기 <select value={String(season.until)} onChange={(e) => context.pickSeason(e.currentTarget.value === 'Infinity' ? null : Number(e.currentTarget.value))}>
+            {[...seasons].reverse().map((s) => <option key={s.until} value={String(s.until)}>{s.archived ? `${s.name} (${fmtDay(s.until)}까지)` : s.name}</option>)}</select></label>
+          {season.archived && <button type="button" class="primary" onClick={() => context.pickSeason(null)}>현재 시즌으로 돌아가기</button>}
+        </div>
+      )}
+      <main key={season.until}>
+        {from === Infinity && tab.tab !== 'manage' ? <section class="card" role="status"><p>{state.online ? '지난 시즌 자료를 받고 있어요…' : '이 시즌 자료는 이 기기에 없어요. 인터넷에 연결되면 받을 수 있어요.'}</p></section> : <>
+          {tab.tab === 'home' && <Home />}{tab.tab === 'people' && <People />}{tab.tab === 'ops' && <Ops />}{tab.tab === 'guilds' && <Guilds />}</>}
         {tab.tab === 'manage' && <Manage section={tab.section} />}
       </main>
       {picked.length > 0 && !opened && (
@@ -139,6 +179,7 @@ function App({ store }: { store: Store }) {
           <button type="button" class="primary" onClick={() => setOpened(picked)}>{picked.length === 1 ? '자세히 보기' : `${picked.length}명 비교하기`}</button><button type="button" class="quiet" onClick={() => setPicked([])}>모두 빼기</button></div></div>
       )}
       {uploads && <UploadDialog key={uploads.id} files={uploads.files} onClose={() => setUploads((now) => (now?.id === uploads.id ? null : now))} />}
+      {closing && <CloseDialog onClose={() => setClosing(false)} />}
       {opened && <MemberDialog key={opened.join('\n')} names={opened} onClose={() => setOpened(null)} />}
       {question && <Dialog title={question.title} onClose={() => question.answer(false)}><p>{question.body}</p><div class="row end"><button type="button" onClick={() => question.answer(false)}>그만두기</button><button type="button" class={question.danger ? 'danger' : 'primary'} onClick={() => question.answer(true)}>{question.yes}</button></div></Dialog>}
       {over && <div class="drop"><p>⬇<br />여기에 놓으면 바로 올라가요</p></div>}
@@ -201,7 +242,10 @@ if (entry.kind === 'setup') render(<Setup />, root);
 else if (entry.kind === 'nokey' || entry.kind === 'badkey') render(<NoKey broken={entry.kind === 'badkey'} />, root);
 else if (entry.kind === 'demo') {
   render(<Splash text="가상 자료를 만들고 있어요…" />, root);
-  setTimeout(() => render(<App store={new MemoryStore(simulate({ end: Math.floor(nowKst() / 1000) * 1000 - 20 * 60_000 }).snapshots)} />, root));
+  setTimeout(() => {
+    const { snapshots, marks } = simulateSeasons(Math.floor(nowKst() / 1000) * 1000 - 20 * 60_000);
+    render(<App store={new MemoryStore(snapshots, marks)} />, root);
+  });
 } else if (entry.kind === 'room') {
   // 시험용 빌드는 실제 프로젝트 이름을 쓰지 않고 이 컴퓨터의 에뮬레이터에만 연결한다.
   const config = __EMULATOR__ ? { apiKey: 'demo', projectId: 'demo-alliance' } : firebaseConfig;

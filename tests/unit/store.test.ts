@@ -89,12 +89,12 @@ describe('백업', () => {
     await store.saveSettings({ ...DEFAULT_SETTINGS, resetDay: 2 });
     const zip = await pack(store), room = new MemoryStore();
     await room.start();
-    expect(await restoreBackup(room, zip)).toEqual({ saved: 4, skipped: 0, failed: [] });
+    expect(await restoreBackup(room, zip)).toEqual({ saved: 4, skipped: 0, failed: [], seasons: 0 });
     const facts = (s: Store) => s.state.files.map((f) => [f.id, f.on, f.name, f.people]).sort();
     expect(facts(room)).toEqual(facts(store));
     expect([room.state.tags, room.state.links, room.state.settings]).toEqual([store.state.tags, store.state.links, store.state.settings]);
     for (const f of store.state.files) expect(await room.raw(f.id)).toEqual(await store.raw(f.id));
-    expect(await restoreBackup(room, zip)).toEqual({ saved: 0, skipped: 4, failed: [] });
+    expect(await restoreBackup(room, zip)).toEqual({ saved: 0, skipped: 4, failed: [], seasons: 0 });
     expect([room.state.tags.length, room.state.links.length]).toEqual([1, 1]);
     // 압축을 풀면 사람이 읽을 수 있는 이름이고, 그 이름으로 다시 올릴 수도 있다
     expect(Object.keys(unzipSync(zip))).toContain('자료/동맹 통계2026年03月02日03时00分00秒.csv'.normalize('NFC').replace('年', '년').replace('月', '월').replace('日', '일').replace('时', '시').replace('分', '분').replace('秒', '초'));

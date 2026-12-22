@@ -66,7 +66,7 @@ export function check(ok, what) {
 }
 
 // ------------------------------------------------------------ 합성 자료
-export const { demoCsv, simulate, PLANTED } = (await runnerImport('./src/core/demo.ts', { configFile: false, logLevel: 'error' })).module;
+export const { demoCsv, simulate, simulateSeasons, PLANTED } = (await runnerImport('./src/core/demo.ts', { configFile: false, logLevel: 'error' })).module;
 const p2 = (x) => String(x).padStart(2, '0');
 export const stampOf = (t) => new Date(t).toISOString().replace(/\D/g, '').slice(0, 14);
 export function fileName(t) {
@@ -77,6 +77,18 @@ export function fileName(t) {
 export function demoFiles(count, { members = 200, days = Math.ceil(count / 9) + 2 } = {}) {
   const end = Math.floor((Date.now() + 9 * 3600_000) / 1000) * 1000 - 20 * 60_000;
   return simulate({ days, members, end }).snapshots.slice(-count).map(({ t, sheet }) => ({ t, name: fileName(t), mimeType: 'text/csv', buffer: Buffer.from(demoCsv(sheet)) }));
+}
+/** 지난 시즌 파일 30개와, 총량이 0부터 다시 시작한 새 시즌 파일 12개 */
+export function seasonFiles(members = 60) {
+  const { snapshots, marks } = simulateSeasons(Math.floor((Date.now() + 9 * 3600_000) / 1000) * 1000 - 20 * 60_000, members);
+  const pack = (list) => list.map(({ t, sheet }) => ({ t, name: fileName(t), mimeType: 'text/csv', buffer: Buffer.from(demoCsv(sheet)) }));
+  return { old: pack(snapshots.filter((s) => s.t <= marks[0].end).slice(-30)), now: pack(snapshots.filter((s) => s.t > marks[0].end).slice(0, 12)) };
+}
+/** 설정 문서를 저장소에 바로 쓰고 읽는다(시즌을 모르는 옛 화면이 한 일을 흉내 낸다). */
+export const writeSettings = (key, json) => commit([{ update: { name: `projects/demo-alliance/databases/(default)/documents/rooms/${key}/meta/settings`, fields: { json: { stringValue: json }, rev: { timestampValue: new Date().toISOString() } } } }]);
+export async function readSettings(key) {
+  const r = await fetch(`${DOCS}/rooms/${key}/meta/settings`, { headers: { Authorization: 'Bearer owner' } });
+  return JSON.parse((await r.json()).fields.json.stringValue);
 }
 /** 많은 자료를 미리 넣어 둔다(에뮬레이터의 관리자 권한). 문서 모양은 사이트가 쓰는 것과 같다. */
 export async function seed(key, files) {

@@ -7,7 +7,7 @@ import { Controls, GuildChips, PeriodStepper } from './controls';
 import { HourChart } from './member';
 import { judgeView, labelOf, type PersonRow, shownRates, sortGuilds } from './scope';
 import { type Column, Table } from './table';
-import { basisText, compared, noteText, num, VERDICT } from './words';
+import { basisText, compared, noteText, num, verdictWords } from './words';
 
 type Filter = 'all' | 'changed' | 'zero' | 'unknown';
 
@@ -55,11 +55,13 @@ export function People() {
 }
 
 export function NeedFiles() {
+  const { season } = useApp();
+  if (season.archived) return <section class="card"><h2>볼 것이 없어요</h2><Empty>‘{season.name}’에는 서로 견줄 파일이 2개 이상 없어요.</Empty></section>;
   return <section class="card"><h2>아직 볼 것이 없어요</h2><Empty>서로 다른 시각의 파일이 2개 이상 있어야 해요. 첫 화면에서 CSV를 올려 주세요.</Empty></section>;
 }
 
 function Rank({ rows }: { rows: PersonRow[] }) {
-  const { scope, choice } = useApp();
+  const { season, scope, choice } = useApp(), VERDICT = verdictWords(season.archived);
   if (!scope || 'error' in scope) return null;
   const columns: Column<PersonRow>[] = [
     { key: 'rank', title: '순위', value: (r) => r.rank },
@@ -81,7 +83,7 @@ interface Line { member: string; guild: string; total: number; values: number[];
 const MAX_COLUMNS = 30;
 
 function Matrix({ match }: { match: (name: string, guild: string) => boolean }) {
-  const { ds, scope, choice } = useApp();
+  const { ds, season, scope, choice } = useApp();
   if (!ds || !scope || 'error' in scope) return null;
   const r = shownRates(ds, scope, choice.metric);
   const recent = scope.shown.map((_, j) => j).reverse().slice(0, MAX_COLUMNS);
@@ -97,7 +99,7 @@ function Matrix({ match }: { match: (name: string, guild: string) => boolean }) 
     { key: 'guild', title: '문벌', value: (l) => l.guild },
     { key: 'total', title: '모두 더해서', value: (l) => Math.round(l.total), show: (l) => <b>{num(l.total)}</b> },
     ...recent.map((j): Column<Line> => ({
-      key: `p${j}`, title: `${labelOf(scope.shown[j][1])}${isPartial(ds, scope.shown[j][1]) ? ' (진행 중)' : ''}`,
+      key: `p${j}`, title: `${labelOf(scope.shown[j][1])}${isPartial(ds, scope.shown[j][1]) ? (season.archived ? ' (일부만)' : ' (진행 중)') : ''}`,
       value: (l) => (Number.isFinite(l.values[j]) ? Math.round(l.values[j]) : null), show: (l) => <>{num(l.values[j])}{l.estimated[j] && <small title="앞뒤 파일로 나눠 계산한 추정값"> 추정</small>}</>,
     })),
   ];

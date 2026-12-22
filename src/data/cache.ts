@@ -1,4 +1,5 @@
 /** 받은 파일을 이 기기에 보관해 다음 접속 때 다시 받지 않게 한다. 보관할 수 없는 브라우저에서는 메모리만 쓴다. */
+import type { Span } from './spans';
 import type { FileEntry } from './store';
 
 export interface Sync {
@@ -8,6 +9,8 @@ export interface Sync {
   cursorAt: number;
   checkedAt: number;
   from: number;
+  /** from보다 앞에서 따로 받아 둔 때(지난 시즌을 골라 본 경우). 옛 보관분에는 없다. */
+  spans?: Span[];
   /** 저장소에 있는 가장 오래된 자료의 시각 */
   first: number;
 }

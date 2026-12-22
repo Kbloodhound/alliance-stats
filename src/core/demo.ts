@@ -1,6 +1,7 @@
 /** 체험 모드와 시험에 쓰는 합성(가짜) 자료. 실제 동맹 자료는 쓰지 않는다. */
 import type { Snapshot } from './analysis';
 import type { Sheet } from './parse';
+import type { Mark } from './season';
 import { ALL_COLUMNS, GUILD, NAME, NUMBERS, STATE, WIDTH } from './schema';
 import { DAY, dayStart, HOUR, MIN, weekday } from './time';
 
@@ -26,11 +27,11 @@ function random(seed: number) {
   return { next, int: (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo)), lognormal: (mu: number, s: number) => Math.exp(mu + s * normal()), normal };
 }
 
-export interface DemoOptions { days?: number; members?: number; seed?: number; end?: number; plant?: boolean }
+export interface DemoOptions { days?: number; members?: number; seed?: number; end?: number; plant?: boolean; /** 총량이 0에서 시작한다(시즌의 처음) */ fresh?: boolean }
 export interface Demo { snapshots: Snapshot[]; ops: [number, number][] }
 
 /** 하루 두세 번의 작계 전후와, 그와 무관한 업로드를 섞은 불규칙한 시각의 자료 */
-export function simulate({ days = 21, members = 200, seed = 7, end = Date.UTC(2026, 10, 30, 23, 0, 12), plant = true }: DemoOptions = {}): Demo {
+export function simulate({ days = 21, members = 200, seed = 7, end = Date.UTC(2026, 10, 30, 23, 0, 12), plant = true, fresh = false }: DemoOptions = {}): Demo {
   const rng = random(seed);
   const times = new Set([end]), ops: [number, number][] = [];
   for (let d = 0; d <= days; d++) {
@@ -59,7 +60,7 @@ export function simulate({ days = 21, members = 200, seed = 7, end = Date.UTC(20
   const opWeight = names.map(() => 0.6 + rng.next() * 0.8);
   const guild = names.map((_, i) => (i < 3 ? '없음' : GUILDS[i % 4]));
   const state = names.map(() => (rng.next() < 0.93 ? '가온주' : '다온주'));
-  const totals = names.map(() => [rng.lognormal(19.2, 0.5), rng.lognormal(14.6, 0.6), rng.lognormal(11, 0.4), rng.lognormal(15.2, 0.6)].map(Math.round));
+  const totals = names.map(() => [rng.lognormal(19.2, 0.5), rng.lognormal(14.6, 0.6), rng.lognormal(11, 0.4), rng.lognormal(15.2, 0.6)].map((x) => (fresh ? 0 : Math.round(x))));
   const week = names.map(() => [0, 0, 0, 0]);
   const power = names.map(() => Math.round(Math.min(Math.max(37000 + rng.normal() * 6000, 3000), 50000)));
   const donor = names.map(() => rng.next() < 0.05);
@@ -107,6 +108,13 @@ export function simulate({ days = 21, members = 200, seed = 7, end = Date.UTC(20
     return { t: now, sheet };
   });
   return { snapshots, ops };
+}
+
+/** 체험용: 마감한 지난 시즌 하나와 진행 중인 새 시즌. 사람 몇 명은 한쪽에만 있다. */
+export function simulateSeasons(end: number, members = 200): { snapshots: Snapshot[]; marks: Mark[] } {
+  const now = simulate({ end, members, fresh: true }).snapshots;
+  const old = simulate({ end: now[0].t - 9 * HOUR, members, days: 30, seed: 11, plant: false, fresh: true }).snapshots;
+  return { snapshots: [...old, ...now], marks: [{ end: old.at(-1)!.t, name: '시즌 1' }] };
 }
 
 /** 게임에서 받는 것과 같은 모양의 CSV 글자 */

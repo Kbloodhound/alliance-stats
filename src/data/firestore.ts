@@ -3,10 +3,10 @@
  *
  * rooms/{키}/files/{시각_지문}  올린 파일 1개 = 문서 1개(압축한 원본 포함)
  * rooms/{키}/locks/{시각}       같은 시각에 두 파일이 켜지지 않게 하는 자리표
- * rooms/{키}/meta/{이름}        작계 표시(tags), 닉네임 연결(links), 설정(settings)
+ * rooms/{키}/meta/{이름}        작계 표시(tags), 닉네임 연결(links), 설정과 시즌 구분(settings)
  *
  * 읽기를 아끼는 방법: 받은 파일은 기기에 보관하고, 문서마다 적힌 마지막 변경 시각(rev)이
- * 지난번에 본 것보다 뒤인 문서만 실시간으로 받는다. 새 기기는 최근 45일만 먼저 받고 더 오래된 것은 필요할 때 받는다.
+ * 지난번에 본 것보다 뒤인 문서만 실시간으로 받는다. 새 기기는 현재 시즌의 최근 45일만 먼저 받고 더 오래된 것과 지난 시즌은 필요할 때 받는다.
  */
 import { type FirebaseOptions, initializeApp } from 'firebase/app';
 import {
@@ -16,7 +16,9 @@ import {
 import type { Parsed } from '../core/parse';
 import { sha256 } from '../core/parse';
 import { DAY, HOUR, stamp, unstamp } from '../core/time';
+import type { Mark } from '../core/season';
 import { type Cache, type CachedFile, openCache, type Sync } from './cache';
+import { joinSpans, missingSpans, type Span } from './spans';
 import { type CommitStatus, type FileEntry, type MetaName, readMeta, type Problem, Store, StoreError, unpack, unpackSheet } from './store';
 
 const FIRST_DAYS = 45;
@@ -76,8 +78,8 @@ export class FirestoreStore extends Store {
     if (cached) {
       this.first = kept.sync!.first;
       this.set({
-        files: kept.files.sort((a, b) => a.t - b.t), from: this.from(kept.sync!.from), phase: 'ready',
-        tags: readMeta.tags(kept.meta.tags), links: readMeta.links(kept.meta.links), settings: readMeta.settings(kept.meta.settings),
+        files: kept.files.sort((a, b) => a.t - b.t), ...this.spansOf(kept.sync!), phase: 'ready',
+        tags: readMeta.tags(kept.meta.tags), links: readMeta.links(kept.meta.links), settings: readMeta.settings(kept.meta.settings), marks: readMeta.marks(kept.meta.settings) ?? [],
       });
     }
     try {
@@ -112,22 +114,26 @@ export class FirestoreStore extends Store {
 
   /** 저장소의 첫 자료까지 다 받았으면 '전부 있음'으로 바꾼다. */
   private from = (t: number) => (t <= this.first ? -Infinity : t);
+  private spansOf = (s: Sync) => ({ from: this.from(s.from), spans: (s.spans ?? []).map(([a, b]): Span => [this.from(a), b]) });
 
-  /** 새 기기의 첫 접속: 최근 자료만 받는다. */
+  /** 새 기기의 첫 접속: 현재 시즌의 최근 자료만 받는다. */
   private async loadRecent(): Promise<void> {
     const files = this.all('files');
-    const [last, first] = await Promise.all([
+    const [settings, last, first] = await Promise.all([getDocFromServer(this.at('meta', 'settings')),
       getDocsFromServer(query(files, orderBy('t', 'desc'), limit(1))), getDocsFromServer(query(files, orderBy('t'), limit(1)))]);
+    const marks = (settings.exists() ? readMeta.marks(String(settings.get('json'))) : null) ?? [];
     let from = -Infinity;
     const docs: QueryDocumentSnapshot[] = [];
     if (!last.empty) {
       this.first = unstamp(first.docs[0].get('t')) ?? -Infinity;
       from = (unstamp(last.docs[0].get('t')) ?? 0) - FIRST_DAYS * DAY;
+      // 지난 시즌은 마지막 파일 하나만 받는다. 늦게 올라온 파일이 어느 시즌에 이어지는지 견주는 데 쓴다.
+      from = Math.max(from, marks.at(-1)?.end ?? -Infinity);
       docs.push(...(await getDocsFromServer(query(files, where('t', '>=', stamp(from)), orderBy('t')))).docs);
     }
     this.sync = { cursor: [0, 0], cursorAt: Date.now(), checkedAt: 0, from, first: this.first };
     await this.apply(docs, true);
-    this.set({ from: this.from(from) });
+    this.set({ from: this.from(from), marks });
   }
 
   /** 받은 문서를 읽어 보관하고 화면에 반영한다. */
@@ -188,7 +194,7 @@ export class FirestoreStore extends Store {
       const meta = Object.fromEntries(snap.docs.map((d) => [d.id, String(d.get('json'))]));
       if (snap.metadata.fromCache && snap.empty) return;
       void this.cache.saveMeta(meta).catch(() => {});
-      this.set({ tags: readMeta.tags(meta.tags), links: readMeta.links(meta.links), settings: readMeta.settings(meta.settings) });
+      this.set({ tags: readMeta.tags(meta.tags), links: readMeta.links(meta.links), settings: readMeta.settings(meta.settings), marks: this.marksFrom(meta.settings) });
     }, fail));
     const timer = setInterval(() => {
       if (!this.state.online) return;
@@ -198,20 +204,35 @@ export class FirestoreStore extends Store {
     this.stops.push(() => clearInterval(timer));
   }
 
-  ensureFrom(t: number): Promise<void> {
+  /** 옛 화면이 지운 시즌 구분이면 알고 있던 것을 그대로 쓰고, 저장소에도 다시 넣는다. */
+  private marksFrom(text: string | undefined): Mark[] {
+    const found = readMeta.marks(text), known = this.state.marks;
+    if (!found && known.length) void this.healMarks(known).catch(() => { /* 다음 접속 때 다시 한다 */ });
+    return found ?? known;
+  }
+
+  ensure(a: number, b = Infinity): Promise<void> {
     return this.older = this.older.catch(() => {}).then(() => this.guard(async () => {
-      if (!this.sync || this.state.from <= t) return;
+      if (!this.sync) return;
+      const missing = missingSpans([...this.state.spans, [this.state.from, Infinity]], a, b);
+      if (!missing.length) return;
       this.set({ loadingOlder: true });
       try {
-        let from = this.sync.from;
-        while (this.from(from) > t) {
-          const lower = t === -Infinity ? [] : [where('t', '>=', stamp(t))];
-          const page = await getDocsFromServer(query(this.all('files'), where('t', '<', stamp(from)), ...lower, orderBy('t', 'desc'), limit(PAGE)));
-          await this.apply(page.docs, false);
-          from = page.size < PAGE ? t : unstamp(page.docs[page.size - 1].get('t'))!;
-          this.sync = { ...this.sync, from };
-          await this.cache.save([], this.sync).catch(() => {});
-          this.set({ from: this.from(from) });
+        for (const [low, high] of missing.reverse()) {
+          for (let from = high; from > low;) {
+            let next = low; // 저장소의 첫 자료보다 앞은 물어보지 않아도 비어 있다
+            if (this.from(from) !== -Infinity) {
+              const lower = low === -Infinity ? [] : [where('t', '>=', stamp(low))];
+              const page = await getDocsFromServer(query(this.all('files'), where('t', '<', stamp(from)), ...lower, orderBy('t', 'desc'), limit(PAGE)));
+              await this.apply(page.docs, false);
+              if (page.size === PAGE) next = unstamp(page.docs[PAGE - 1].get('t'))!;
+            }
+            const spans = joinSpans([...(this.sync.spans ?? []), [next, from], [this.sync.from, Infinity]]);
+            this.sync = { ...this.sync, from: spans.pop()![0], spans };
+            from = next;
+            await this.cache.save([], this.sync).catch(() => {});
+            this.set(this.spansOf(this.sync));
+          }
         }
       } finally {
         this.set({ loadingOlder: false });
@@ -256,8 +277,9 @@ export class FirestoreStore extends Store {
     });
   }
 
-  protected switchFile(id: string, t: number, on: boolean): Promise<boolean> {
+  protected switchFile(id: string, t: number, on: boolean, force = false): Promise<boolean> {
     return this.transact(async (tx) => {
+      if (!on && !force) await this.checkArchived(tx, t);
       const file = this.at('files', id), lock = this.at('locks', stamp(t));
       const [now, holder] = await Promise.all([tx.get(file), tx.get(lock)]);
       if (!now.exists() || now.get('on') === on) return true; // 다른 사람이 먼저 했다
@@ -269,8 +291,15 @@ export class FirestoreStore extends Store {
     });
   }
 
+  /** 지우는 바로 그 순간에 다른 사람이 마감했더라도 지워지지 않게 저장소의 시즌 구분을 함께 확인한다. */
+  private async checkArchived(tx: Transaction, t: number): Promise<void> {
+    const settings = await tx.get(this.at('meta', 'settings'));
+    this.refuseArchived(settings.exists() ? String(settings.get('json')) : undefined, t);
+  }
+
   protected emptyFile(id: string): Promise<void> {
     return this.transact(async (tx) => {
+      await this.checkArchived(tx, this.entry(id).t);
       const file = this.at('files', id), now = await tx.get(file);
       if (now.exists() && !now.get('on') && (now.get('gz') as Bytes).toUint8Array().length) {
         tx.update(file, { gz: Bytes.fromUint8Array(new Uint8Array()), rev: serverTimestamp() });
@@ -278,10 +307,11 @@ export class FirestoreStore extends Store {
     });
   }
 
-  protected updateMeta(name: MetaName, change: (json?: string) => string): Promise<void> {
+  protected updateMeta(name: MetaName, change: (json?: string) => string | null): Promise<void> {
     return this.transact(async (tx) => {
       const ref = this.at('meta', name), old = await tx.get(ref);
       const json = change(old.exists() ? String(old.get('json')) : undefined);
+      if (json === null) return;
       if (json.length > 500_000) throw new StoreError('full');
       tx.set(ref, { json, rev: serverTimestamp() });
     });

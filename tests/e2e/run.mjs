@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { build } from 'vite';
 
 await build({ mode: 'emulator', logLevel: 'warn', build: { outDir: 'dist-e2e', emptyOutDir: true } });
-const jobs = [['flow.mjs'], ['edges.mjs'], ['access.mjs'], ['sizes.mjs', '0'], ['sizes.mjs', '1'], ['sizes.mjs', '200'], ['sizes.mjs', '600']];
+const jobs = [['flow.mjs'], ['edges.mjs'], ['access.mjs'], ['season.mjs'], ['sizes.mjs', '0'], ['sizes.mjs', '1'], ['sizes.mjs', '200'], ['sizes.mjs', '600']];
 const codes = await Promise.all(jobs.map(([file, ...args]) => new Promise((ok) => {
   const child = spawn(process.execPath, [`tests/e2e/${file}`, ...args]);
   let out = '';

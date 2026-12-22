@@ -5,7 +5,7 @@ import { METRICS, type Metric } from '../core/schema';
 import { DAY, fmt, fmtSpan, fromIso, isoDate, isoTime, spanLabel } from '../core/time';
 import { Timeline } from './chart';
 import { Chips, Empty, useApp } from './common';
-import { type Choice, labelOf, rangeOf, RANGES, type Scope, SENSES, shownRates, sortGuilds, UNITS } from './scope';
+import { type Choice, labelOf, rangeNames, rangeOf, type Scope, SENSES, shownRates, sortGuilds, UNITS } from './scope';
 
 export const MetricChips = () => {
   const { choice, choose } = useApp();
@@ -52,26 +52,26 @@ function CustomRange() {
 
 /** ◀ 12/6 18:00~12/7 18:00 ▶ */
 export function PeriodStepper({ scope }: { scope: Scope }) {
-  const { choose } = useApp();
+  const { choose, season } = useApp();
   const go = (at: number) => choose({ target: scope.shown[at][1].fullStart });
   return (
     <span class="stepper">
       <button type="button" class="icon" aria-label="앞 기간" disabled={scope.at === 0} onClick={() => go(scope.at - 1)}>◀</button>
-      <b data-testid="period">{labelOf(scope.view)}{scope.partial[scope.at] && <em> 아직 진행 중</em>}</b>
+      <b data-testid="period">{labelOf(scope.view)}{scope.partial[scope.at] && <em> {season.archived ? '일부만 있음' : '아직 진행 중'}</em>}</b>
       <button type="button" class="icon" aria-label="다음 기간" disabled={scope.at === scope.shown.length - 1} onClick={() => go(scope.at + 1)}>▶</button>
     </span>
   );
 }
 
 export function Controls({ title = '언제를 볼까요?', metric = true, unit = true, more = true }: { title?: string; metric?: boolean; unit?: boolean; more?: boolean }) {
-  const { ds, state, choice, choose, scope } = useApp();
+  const { ds, state, season, choice, choose, scope } = useApp();
   const [custom, setCustom] = useState(choice.range === 'custom');
   if (!ds || !scope) return null;
   const ok = 'error' in scope ? null : scope;
   return (
     <section class="card controls" aria-label={title}>
       <h2>{title}</h2>
-      <Chips label="기간" options={RANGES} value={custom ? 'custom' : choice.range} onPick={(range) => {
+      <Chips label="기간" options={rangeNames(season.archived)} value={custom ? 'custom' : choice.range} onPick={(range) => {
         setCustom(range === 'custom');
         if (range !== 'custom') { choose({ range, target: null }); return; }
         const [start, end] = ok ? [ok.start, Math.min(ok.end, ds.end)] : rangeOf(ds, { ...choice, range: '7d' }, state.settings);
@@ -105,7 +105,7 @@ export function Controls({ title = '언제를 볼까요?', metric = true, unit =
 }
 
 function Flow({ scope, steps }: { scope: Scope; steps: boolean }) {
-  const { ds, choice, choose } = useApp();
+  const { ds, season, choice, choose } = useApp();
   const r = shownRates(ds!, scope, choice.metric);
   const members = ds!.members.map((m, i) => [i, ds!.records.get(m)!.at(-1)!.guild] as const).filter(([, g]) => !choice.guilds.length || choice.guilds.includes(g));
   const values = scope.shown.map((_, j) => median(members.map(([i]) => r.rate[i * r.cols + j])));
@@ -117,7 +117,7 @@ function Flow({ scope, steps }: { scope: Scope; steps: boolean }) {
         selected={steps ? scope.at : -1} times={ds!.times} label={(i) => labelOf(scope.shown[i][1])}
         onSelect={(i) => steps && choose({ target: scope.shown[i][1].fullStart })}
         onRange={(start, end) => choose({ range: 'custom', start, end, unit: 'auto', target: null })} />
-      <p class="hint">{steps ? '막대를 누르면 그때를 보고, 옆으로 끌면 그만큼만 크게 봐요.' : '옆으로 끌면 그만큼만 봐요.'} 빗금은 아직 다 지나지 않은 기간이에요.</p>
+      <p class="hint">{steps ? '막대를 누르면 그때를 보고, 옆으로 끌면 그만큼만 크게 봐요.' : '옆으로 끌면 그만큼만 봐요.'} 빗금은 {season.archived ? '일부만 자료가 있는' : '아직 다 지나지 않은'} 기간이에요.</p>
     </>
   );
 }

@@ -4,8 +4,10 @@ import { computeRates, infoAt, makePeriod } from '../core/analysis';
 import { type Parsed, parseCsv, ParseError, parseFilenameTime } from '../core/parse';
 import { DAY, fmt, fmtSpan, fromIso, HOUR, isoDate, isoTime, nowKst } from '../core/time';
 import { eachLimit, readManifest, restoreBackup, type RestoreResult } from '../data/backup';
+import { inSeason, seasonAt } from '../core/season';
 import { fileId, type SaveResult } from '../data/store';
 import { Dialog, PersonName, useApp } from './common';
+import { SeasonNotice } from './season';
 import { num } from './words';
 
 interface Item {
@@ -18,7 +20,7 @@ interface Item {
 }
 
 export function UploadDialog({ files, onClose }: { files: File[]; onClose: () => void }) {
-  const { store, toast, run } = useApp();
+  const { state, season, store, toast, run, pickSeason, go } = useApp();
   const zips = files.filter((f) => /\.zip$/i.test(f.name)), sheets = files.filter((f) => !/\.zip$/i.test(f.name));
   const [items, setItems] = useState<Item[]>(() => sheets.map((file) => ({ file, t: parseFilenameTime(file.name) })));
   const [done, setDone] = useState(0), [busy, setBusy] = useState(sheets.length > 0);
@@ -47,17 +49,25 @@ export function UploadDialog({ files, onClose }: { files: File[]; onClose: () =>
   const by = (...s: SaveResult['status'][]) => items.filter((i) => i.result && s.includes(i.result.status));
   const good = by('saved', 'restored'), same = by('duplicate'), bad = [...by('conflict', 'invalid'), ...items.filter((i) => i.errors)], waiting = items.filter((i) => i.parsed && i.t === null && !i.errors);
   const undo = () => run(async () => {
-    await store.trash(good.map((i) => fileId(i.result!.t, i.parsed!.hash)));
+    await store.trash(good.map((i) => fileId(i.result!.t, i.parsed!.hash)), true);
     toast(`방금 올린 ${good.length}개를 휴지통으로 옮겼어요.`);
     onClose();
   });
+  // 시즌은 파일 시각으로 정해지므로, 보고 있지 않은 시즌에 들어간 파일이 있으면 알려준다.
+  const here = good.filter((i) => inSeason(season, i.result!.t));
+  const elsewhere = new Map<number, Item[]>();
+  for (const i of good) { const s = seasonAt(state.marks, i.result!.t); if (s.until !== season.until) elsewhere.set(s.until, [...(elsewhere.get(s.until) ?? []), i]); }
   return (
     <Dialog title={busy ? '올리는 중…' : zips.length && !sheets.length ? '백업 되살리기' : waiting.length ? '시각을 알려 주세요' : good.length ? '다 올렸어요' : '올리기 결과'} onClose={onClose}>
       {busy && <><progress max={sheets.length} value={done} /><p role="status">{sheets.length}개 중 {done}개</p></>}
       {!busy && good.length > 0 && (
         <div class="done" data-testid="upload-done">
           <p class="big-line">✅ {good.length === 1 ? <><b>{fmt(good[0].result!.t)}</b> 자료 · {good[0].parsed!.sheet.names.length}명</> : <><b>{good.length}개</b>를 반영했어요</>}</p>
-          <Changed items={good} />
+          {here.length > 0 && <Changed items={here} />}
+          {[...elsewhere].map(([until, list]) => { const s = seasonAt(state.marks, list[0].result!.t); return (
+            <p class="notice" key={until}>{list.length}개는 파일 시각에 맞춰 {s.archived ? <>지난 시즌 <b>‘{s.name}’</b></> : <b>현재 시즌</b>}에 넣었어요. <button type="button" class="link" onClick={() => { pickSeason(s.archived ? s.until : null); go('home'); onClose(); }}>그 시즌 보기</button></p>
+          ); })}
+          <SeasonNotice onAct={onClose} />
         </div>
       )}
       {!busy && same.length > 0 && <p class="notice">{same.length === 1 ? same[0].result!.message : `${same.length}개는 이미 있어서 건너뛰었어요.`}</p>}
@@ -135,6 +145,7 @@ export function Restore({ file }: { file: File }) {
   if (state.error) return <p class="notice bad">{state.error}</p>;
   if (state.result) {
     return <div data-testid="restore-done"><p class="big-line">✅ {state.result.saved}개를 되살렸어요.</p>{state.result.skipped > 0 && <p>{state.result.skipped}개는 이미 있어서 그대로 두었어요.</p>}
+      {state.result.seasons > 0 && <p>지난 시즌 구분 {state.result.seasons}개도 되살렸어요.</p>}
       {state.result.failed.length > 0 && <div class="problems"><h3>⚠ 되살리지 못한 자료 {state.result.failed.length}개</h3><ul>{state.result.failed.slice(0, 20).map((f) => <li key={f}>{f}</li>)}</ul><p class="hint">같은 백업 파일을 다시 넣으면 빠진 것만 채워요.</p></div>}</div>;
   }
   if (state.done) return <><progress max={state.done[1] || 1} value={state.done[0]} /><p role="status">{state.done[1]}개 중 {state.done[0]}개 되살리는 중… 창을 닫지 마세요.</p></>;

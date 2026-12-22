@@ -173,4 +173,30 @@ describe('꼬리표·연결·설정', () => {
     await assertFails(setDoc(at('meta/tags'), { ...ok(), rev: new Timestamp(1, 0) }));
     await assertFails(deleteDoc(at('meta/tags')));
   });
+  // 시즌 구분은 설정 문서에 함께 담으므로 지금 게시된 규칙 그대로 쓸 수 있다.
+  const seasons = (list: [string, string][]) => ({ json: JSON.stringify({ resetDay: 0, resetHour: 0, opMin: 30, opMax: 120, seasons: list }), rev: serverTimestamp() });
+  test('시즌 구분을 설정에 담아 저장하고, 두 사람이 함께 마감하면 한 사람 것만 남는다', async () => {
+    await assertSucceeds(setDoc(at('meta/settings'), seasons([])));
+    const close = (name: string) => runTransaction(db, async (tx) => {
+      const now = JSON.parse((await tx.get(at('meta/settings'))).get('json')).seasons;
+      if (now.length) return 'late';
+      tx.set(at('meta/settings'), seasons([[T, name]]));
+      return 'closed';
+    }).catch(() => 'late');
+    const results = await Promise.all(['가', '나', '다'].map(close));
+    if (results.filter((r) => r === 'closed').length !== 1) throw new Error(results.join());
+  });
+  test('휴지통에 넣을 때 시즌 구분을 함께 확인하는 거래가 통과한다', async () => {
+    const drop = () => runTransaction(db, async (tx) => {
+      await tx.get(at('meta/settings'));
+      await tx.get(at(`files/${idOf()}`));
+      tx.update(at(`files/${idOf()}`), { on: false, rev: serverTimestamp() });
+      tx.delete(at(`locks/${T}`));
+    });
+    await upload();
+    await assertSucceeds(drop()); // 설정 문서가 아직 없는 방
+    await restore();
+    await setDoc(at('meta/settings'), seasons([]));
+    await assertSucceeds(drop());
+  });
 });

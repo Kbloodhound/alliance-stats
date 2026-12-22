@@ -45,6 +45,10 @@ export const VERDICT: Record<Verdict, { icon: string; short: string; long: strin
   partial: { icon: '…', short: '아직 진행 중', long: '기간이 다 지나지 않아 판단하지 않았어요.', tone: 'mute' },
 };
 
+/** 이미 끝난 시즌에는 '진행 중'이 없다. */
+const ENDED: typeof VERDICT = { ...VERDICT, partial: { icon: '…', short: '일부만 있음', long: '이 기간의 일부만 자료가 있어 판단하지 않았어요.', tone: 'mute' } };
+export const verdictWords = (archived: boolean) => (archived ? ENDED : VERDICT);
+
 export function noteText(row: Row, minHistory: number): string {
   switch (row.note) {
     case 'history': return `평소를 알려면 비슷한 지난 기록이 ${minHistory}번은 있어야 하는데 지금은 ${row.history}번이에요. 파일이 더 쌓이면 나와요.`;

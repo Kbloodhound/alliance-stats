@@ -3,6 +3,7 @@ import { strFromU8, strToU8, unzipSync, Zip, ZipDeflate } from 'fflate';
 import type { Link, Tag } from '../core/analysis';
 import { applyTag } from '../core/events';
 import { parseCsv } from '../core/parse';
+import { inSeason, type Mark, type Season } from '../core/season';
 import { stamp, unstamp } from '../core/time';
 import { DEFAULT_SETTINGS, type Settings, type Store } from './store';
 
@@ -13,6 +14,8 @@ interface Manifest {
   tags: [string, string, Tag['kind'], string][];
   links: [string, string, string][];
   settings: Settings;
+  /** 마감한 시즌 [마지막 파일 시각, 이름]. 시즌 기능이 없던 때의 백업에는 없다. */
+  seasons?: [string, string][];
 }
 export type Progress = (done: number, total: number) => void;
 
@@ -21,10 +24,14 @@ const niceName = (t: number) => {
   return `동맹 통계${y}년${mo}월${d}일${h}시${mi}분${s}초`;
 };
 
-export async function makeBackup(store: Store, progress: Progress = () => {}): Promise<Blob> {
-  await store.ensureFrom(-Infinity);
-  const { files, tags, links, settings } = store.state;
-  const kept = files.filter((f) => !f.empty);
+/** season을 주면 그 시즌에서 쓰는 자료만 묶는다. 형식은 전체 백업과 같아서 그대로 되살릴 수 있다. */
+export async function makeBackup(store: Store, progress: Progress = () => {}, season?: Season): Promise<Blob> {
+  await (season ? store.ensure(season.after + 1000, season.until + 1000) : store.ensure(-Infinity));
+  const { files, settings } = store.state;
+  const kept = files.filter((f) => !f.empty && (!season || (f.on && inSeason(season, f.t))));
+  const marks = store.state.marks.filter((m) => !season || m.end <= season.until);
+  const tags = store.state.tags.filter((t) => !season || (t.end > season.after && t.start < season.until));
+  const links = store.state.links.filter((l) => !season || inSeason(season, l.at));
   const chunks: BlobPart[] = [];
   let failure: Error | null = null;
   const zip = new Zip((error, data) => { if (error) failure = error; else chunks.push(data as BlobPart); });
@@ -36,6 +43,7 @@ export async function makeBackup(store: Store, progress: Progress = () => {}): P
   const manifest: Manifest = {
     format: 'alliance-stats-backup', version: 1, files: [], settings,
     tags: tags.map((t) => [stamp(t.start), stamp(t.end), t.kind, t.name]), links: links.map((l) => [l.oldName, l.newName, stamp(l.at)]),
+    seasons: marks.map((m) => [stamp(m.end), m.name]),
   };
   const used = new Set<string>();
   for (const [i, f] of kept.entries()) {
@@ -53,7 +61,7 @@ export async function makeBackup(store: Store, progress: Progress = () => {}): P
   return new Blob(chunks, { type: 'application/zip' });
 }
 
-export interface RestoreResult { saved: number; skipped: number; failed: string[] }
+export interface RestoreResult { saved: number; skipped: number; failed: string[]; /** 함께 되살린 시즌 구분의 수 */ seasons: number }
 export class BackupError extends Error {}
 
 export function readManifest(zip: Uint8Array): Manifest {
@@ -67,7 +75,7 @@ export function readManifest(zip: Uint8Array): Manifest {
 /** 지금 있는 자료는 지우지 않고, 없는 것만 채운다. */
 export async function restoreBackup(store: Store, zip: Uint8Array, progress: Progress = () => {}): Promise<RestoreResult> {
   const m = readManifest(zip);
-  const result: RestoreResult = { saved: 0, skipped: 0, failed: [] };
+  const result: RestoreResult = { saved: 0, skipped: 0, failed: [], seasons: 0 };
   let done = 0;
   for (let i = 0; i < m.files.length; i += 60) {
     const part = m.files.slice(i, i + 60), names = new Set(part.map((f) => f.path));
@@ -95,6 +103,8 @@ export async function restoreBackup(store: Store, zip: Uint8Array, progress: Pro
   }
   const links = m.links.flatMap(([oldName, newName, at]): Link[] => (unstamp(at) !== null ? [{ oldName, newName, at: unstamp(at)! }] : []));
   if (links.length) await store.changeLinks((now) => [...now, ...links.filter((l) => !now.some((x) => x.oldName === l.oldName && x.at === l.at))]);
+  const marks = (Array.isArray(m.seasons) ? m.seasons : []).flatMap(([end, name]): Mark[] => (unstamp(String(end)) !== null && name ? [{ end: unstamp(String(end))!, name: String(name) }] : []));
+  if (marks.length) result.seasons = await store.addSeasons(marks);
   // 설정은 아직 손대지 않은 방에만 되살린다.
   if (JSON.stringify(store.state.settings) === JSON.stringify(DEFAULT_SETTINGS)) await store.saveSettings({ ...DEFAULT_SETTINGS, ...m.settings });
   return result;

@@ -7,12 +7,12 @@ import { fmt } from '../core/time';
 import { Legend, type Line, StepChart, useColors } from './chart';
 import { Chips, Dialog, Empty, useApp } from './common';
 import { Why, EventTable } from './home';
-import { judgeView, labelOf, RANGES, type Scope, shownRates, UNITS, verdicts } from './scope';
+import { judgeView, labelOf, rangeNames, type Scope, shownRates, UNITS, verdicts } from './scope';
 import { type Column, Table } from './table';
-import { compared, num, VERDICT } from './words';
+import { compared, num, verdictWords } from './words';
 
 export function MemberDialog({ names, onClose }: { names: string[]; onClose: () => void }) {
-  const { ds, scope, choice, choose } = useApp();
+  const { ds, season, scope, choice, choose } = useApp();
   const colors = useColors();
   const people = names.filter((n) => ds?.records.has(n));
   const title = people.length === 1 ? people[0] : `${people.length}명 비교`;
@@ -30,7 +30,7 @@ export function MemberDialog({ names, onClose }: { names: string[]; onClose: () 
       {people.length === 1 && last.t < ds.end && <p class="notice">{fmt(last.t)} 자료를 끝으로 명단에 없어요.</p>}
       {ds.times.length < 2 ? <Empty>파일이 2개 이상 있어야 변화를 볼 수 있어요.</Empty> : (
         <>
-          <Chips label="기간" small options={RANGES.filter(([k]) => k !== 'custom' || choice.range === 'custom')} value={choice.range} onPick={(range) => choose({ range, target: null })} />
+          <Chips label="기간" small options={rangeNames(season.archived).filter(([k]) => k !== 'custom' || choice.range === 'custom')} value={choice.range} onPick={(range) => choose({ range, target: null })} />
           <div class="line"><span class="line-name">나눠 보기</span><Chips label="나누는 단위" small options={UNITS.filter(([k]) => k !== 'custom' || choice.unit === 'custom')} value={ok?.unitKey ?? choice.unit} onPick={(unit) => choose({ unit, target: null })} /></div>
           {ok ? <Body scope={ok} people={people} colors={colors} /> : <Empty>{(scope as { error: string }).error}</Empty>}
         </>
@@ -40,7 +40,7 @@ export function MemberDialog({ names, onClose }: { names: string[]; onClose: () 
 }
 
 function Body({ scope, people, colors }: { scope: Scope; people: string[]; colors: ReturnType<typeof useColors> }) {
-  const { ds, choice } = useApp();
+  const { ds, season, choice } = useApp(), VERDICT = verdictWords(season.archived);
   const [sum, setSum] = useState(false);
   const d = ds!, periods = scope.shown.map(([, p]) => p);
   const index = people.map((p) => d.members.indexOf(p));
@@ -85,7 +85,7 @@ function Body({ scope, people, colors }: { scope: Scope; people: string[]; color
           key: m, title: m, value: (r) => (Number.isFinite(gain(m, r)) ? Math.round(gain(m, r)) : null),
           show: (r) => { const v = verdicts(d, scope, m).get(r.who)?.get(r.j); return <>{num(gain(m, r))}{v && <span class={`badge ${VERDICT[v].tone}`}>{VERDICT[v].icon}<span class="sr">{VERDICT[v].short}</span></span>}</>; },
         })),
-        { key: 'n', title: '참고', noSort: true, value: (r) => [scope.partial[r.j] && '진행 중', shownRates(d, scope, choice.metric).estimated[d.members.indexOf(r.who) * periods.length + r.j] && '추정'].filter(Boolean).join(' · ') },
+        { key: 'n', title: '참고', noSort: true, value: (r) => [scope.partial[r.j] && (season.archived ? '일부만' : '진행 중'), shownRates(d, scope, choice.metric).estimated[d.members.indexOf(r.who) * periods.length + r.j] && '추정'].filter(Boolean).join(' · ') },
       ]} />
       <h3>있었던 일</h3>
       {events.length ? <EventTable events={events} file="개인_소식" person={people.length > 1} /> : <Empty>특별한 일이 없었어요.</Empty>}

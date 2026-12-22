@@ -1,7 +1,8 @@
 import { type ComponentChildren, createContext } from 'preact';
 import { useContext, useEffect, useId, useRef } from 'preact/hooks';
 import type { Dataset } from '../core/analysis';
-import type { State, Store } from '../data/store';
+import type { Season } from '../core/season';
+import type { FileEntry, State, Store } from '../data/store';
 import type { Choice, Scope } from './scope';
 
 export type Tab = 'home' | 'people' | 'ops' | 'guilds' | 'manage';
@@ -11,6 +12,15 @@ export interface Ask { title: string; body?: ComponentChildren; yes: string; dan
 export interface AppContext {
   store: Store;
   state: State;
+  /** 보고 있는 시즌. 아래의 files, from, ds는 모두 이 시즌의 것만 담는다. */
+  season: Season;
+  files: FileEntry[];
+  /** 이 시즌에서 빈틈없이 받아 둔 부분의 시작. Infinity면 아직 받는 중 */
+  from: number;
+  /** 시즌을 고른다. 마감한 시즌은 끝 시각, 현재 시즌은 null */
+  pickSeason: (end: number | null) => void;
+  /** 시즌 마감 창을 연다. */
+  startClose: () => void;
   /** 자료가 없으면 null */
   ds: Dataset | null;
   choice: Choice;

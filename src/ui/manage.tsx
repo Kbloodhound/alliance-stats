@@ -9,17 +9,19 @@ import { makeBackup } from '../data/backup';
 import type { FileEntry } from '../data/store';
 import { copyText, Dialog, Empty, UploadButton, useApp } from './common';
 import { forgetRoom, shareLink } from './room';
+import { Seasons } from './season';
 import { Restore } from './upload';
 
-export type Section = 'files' | 'trash' | 'names' | 'settings' | 'backup' | 'share';
+export type Section = 'files' | 'seasons' | 'trash' | 'names' | 'settings' | 'backup' | 'share';
 
 export function Manage({ section }: { section?: string }) {
-  const { state, store } = useApp();
-  const trash = state.files.filter((f) => !f.on && !f.empty);
+  const { state, store, season, files } = useApp();
+  const trash = files.filter((f) => !f.on && !f.empty), where = state.marks.length ? <small> {season.name}</small> : null;
   return (
     <>
-      <Part id="files" title={`올린 자료 ${state.files.filter((f) => f.on).length}개`} open={!section || section === 'files'}><Files /></Part>
-      <Part id="trash" title={`휴지통 ${trash.length}개`} open={section === 'trash'}><Trash files={trash} /></Part>
+      <Part id="files" title={<>올린 자료 {files.filter((f) => f.on).length}개{where}</>} open={!section || section === 'files'}><Files /></Part>
+      <Part id="seasons" title="시즌 마감과 지난 시즌" open={section === 'seasons'}><Seasons /></Part>
+      <Part id="trash" title={<>휴지통 {trash.length}개{where}</>} open={section === 'trash'}><Trash files={trash} /></Part>
       <Part id="names" title="이름이 바뀐 사람 잇기" open={section === 'names'}><Names /></Part>
       <Part id="settings" title="설정" open={section === 'settings'}><SettingsForm key={JSON.stringify(state.settings)} /></Part>
       <Part id="backup" title="백업과 되살리기" open={section === 'backup'}><Backup /></Part>
@@ -28,7 +30,7 @@ export function Manage({ section }: { section?: string }) {
   );
 }
 
-function Part({ id, title, open, children }: { id: string; title: string; open: boolean; children: ComponentChildren }) {
+function Part({ id, title, open, children }: { id: string; title: ComponentChildren; open: boolean; children: ComponentChildren }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const [shown, setShown] = useState(open);
   useEffect(() => { if (open) { setShown(true); if (id !== 'files') ref.current?.scrollIntoView({ block: 'start' }); } }, [open]);
@@ -36,9 +38,9 @@ function Part({ id, title, open, children }: { id: string; title: string; open: 
 }
 
 function Files() {
-  const { state, store, ask, run, toast } = useApp();
+  const { state, season, files: mine, from, store, ask, run, toast } = useApp();
   const [picked, setPicked] = useState<string[]>([]), [days, setDays] = useState(7);
-  const files = state.files.filter((f) => f.on && f.t >= state.from).reverse();
+  const files = mine.filter((f) => f.on && f.t >= from).reverse(), locked = season.archived;
   const byDay = new Map<number, FileEntry[]>();
   for (const f of files) byDay.set(dayStart(f.t), [...(byDay.get(dayStart(f.t)) ?? []), f]);
   const chosen = picked.filter((id) => files.some((f) => f.id === id));
@@ -50,22 +52,24 @@ function Files() {
     }
   };
   const original = (f: FileEntry) => run(async () => download(f.name.endsWith('.csv') ? f.name : `${f.name}.csv`, await store.raw(f.id) as BlobPart, 'text/csv'));
-  if (!files.length) return <><Empty>아직 올린 자료가 없어요.</Empty><UploadButton /></>;
+  if (from === Infinity) return <Empty>지난 시즌 자료를 받고 있어요…</Empty>;
+  if (!files.length) return <><Empty>{locked ? '이 시즌에는 자료가 없어요.' : '아직 올린 자료가 없어요.'}</Empty><UploadButton /></>;
   return (
     <>
+      {locked && <p class="notice">🔒 보관된 시즌이라 자료를 지울 수 없어요. 꼭 지워야 하면 아래 ‘시즌 마감과 지난 시즌’에서 먼저 마감을 취소해 주세요.</p>}
       {[...byDay].slice(0, days).map(([d, list], i) => (
         <details key={d} class="day-files" open={i === 0}><summary>{fmtDay(d)} <small>{list.length}개</small></summary>
-          <label class="all"><input type="checkbox" checked={list.every((f) => chosen.includes(f.id))}
-            onChange={(e) => setPicked(e.currentTarget.checked ? [...new Set([...chosen, ...list.map((f) => f.id)])] : chosen.filter((id) => !list.some((f) => f.id === id)))} /> 이날 모두 고르기</label>
+          {!locked && <label class="all"><input type="checkbox" checked={list.every((f) => chosen.includes(f.id))}
+            onChange={(e) => setPicked(e.currentTarget.checked ? [...new Set([...chosen, ...list.map((f) => f.id)])] : chosen.filter((id) => !list.some((f) => f.id === id)))} /> 이날 모두 고르기</label>}
           <ul class="files">{list.map((f) => (
-            <li key={f.id}><label><input type="checkbox" checked={chosen.includes(f.id)} onChange={() => setPicked(chosen.includes(f.id) ? chosen.filter((x) => x !== f.id) : [...chosen, f.id])} />
+            <li key={f.id}><label>{!locked && <input type="checkbox" checked={chosen.includes(f.id)} onChange={() => setPicked(chosen.includes(f.id) ? chosen.filter((x) => x !== f.id) : [...chosen, f.id])} />}
               <span><b>{fmtTime(f.t)}</b> · {f.people}명{f.broken && <em class="bad"> 읽을 수 없는 자료</em>}<small>올린 때 {fmt(f.uploadedAt)}</small></span></label>
-              <span class="acts"><button type="button" class="quiet" onClick={() => original(f)}>원본 받기</button><button type="button" class="quiet" aria-label={`${fmt(f.t)} 자료 지우기`} onClick={() => remove([f.id])}>지우기</button></span></li>
+              <span class="acts"><button type="button" class="quiet" onClick={() => original(f)}>원본 받기</button>{!locked && <button type="button" class="quiet" aria-label={`${fmt(f.t)} 자료 지우기`} onClick={() => remove([f.id])}>지우기</button>}</span></li>
           ))}</ul></details>
       ))}
       <div class="row">
         {byDay.size > days && <button type="button" onClick={() => setDays(days + 30)}>앞의 날도 보기 ({byDay.size - days}일 더)</button>}
-        {state.from !== -Infinity && <button type="button" disabled={state.loadingOlder} onClick={() => run(() => store.ensureFrom(-Infinity))}>{state.loadingOlder ? '받는 중…' : '더 오래된 자료 불러오기'}</button>}
+        {from > season.after + 1000 && <button type="button" disabled={state.loadingOlder} onClick={() => run(() => store.ensure(season.after + 1000, season.until + 1000))}>{state.loadingOlder ? '받는 중…' : '더 오래된 자료 불러오기'}</button>}
       </div>
       {chosen.length > 0 && <div class="actionbar"><div class="row"><b>{chosen.length}개 골랐어요</b><button type="button" class="danger" onClick={() => remove(chosen)}>고른 자료 지우기</button><button type="button" class="quiet" onClick={() => setPicked([])}>취소</button></div></div>}
     </>
@@ -73,7 +77,7 @@ function Files() {
 }
 
 function Trash({ files }: { files: FileEntry[] }) {
-  const { store, ask, run, toast } = useApp();
+  const { season, store, ask, run, toast } = useApp();
   if (!files.length) return <Empty>휴지통이 비어 있어요.</Empty>;
   const restore = (f: FileEntry) => run(async () => {
     const ok = await store.restore(f.id);
@@ -86,8 +90,8 @@ function Trash({ files }: { files: FileEntry[] }) {
   return (
     <><ul class="files">{[...files].reverse().map((f) => (
       <li key={f.id}><span><b>{fmt(f.t)}</b> · {f.people}명<small>지운 때 {fmt(f.changedAt)}</small></span>
-        <span class="acts"><button type="button" onClick={() => restore(f)}>되돌리기</button><button type="button" class="quiet" onClick={() => purge([f])}>완전히 지우기</button></span></li>
-    ))}</ul>{files.length > 1 && <button type="button" class="quiet" onClick={() => purge(files)}>휴지통 비우기</button>}</>
+        <span class="acts"><button type="button" onClick={() => restore(f)}>되돌리기</button>{!season.archived && <button type="button" class="quiet" onClick={() => purge([f])}>완전히 지우기</button>}</span></li>
+    ))}</ul>{files.length > 1 && !season.archived && <button type="button" class="quiet" onClick={() => purge(files)}>휴지통 비우기</button>}</>
   );
 }
 
@@ -153,7 +157,7 @@ function Backup() {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <p class="sub">링크를 가진 사람은 누구나 자료를 지울 수 있어요. 가끔 백업을 받아 두면 언제든 그대로 되살릴 수 있어요.</p>
+      <p class="sub">링크를 가진 사람은 누구나 자료를 지울 수 있어요. 가끔 백업을 받아 두면 언제든 그대로 되살릴 수 있어요. 전체 백업에는 지난 시즌도 모두 들어 있어요.</p>
       <div class="row">
         <button type="button" class="primary" disabled={!!busy || !state.files.some((f) => !f.empty)} onClick={async () => {
           setBusy('모으는 중…');

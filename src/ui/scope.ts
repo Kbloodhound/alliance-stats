@@ -4,12 +4,15 @@ import {
   type Judgement, makePeriod, type Params, type Period, type Rates, type Row, type Tag, type Unit, type Verdict,
 } from '../core/analysis';
 import type { Metric } from '../core/schema';
+import type { Season } from '../core/season';
 import { DAY, dayStart, HOUR, monthStart, spanLabel, weekday } from '../core/time';
 import type { Settings } from '../data/store';
 
 export type RangeKey = '1d' | '3d' | '7d' | '30d' | 'week' | 'month' | 'all' | 'custom';
 export const RANGES: [RangeKey, string][] = [
   ['1d', '최근 24시간'], ['3d', '최근 3일'], ['7d', '최근 7일'], ['30d', '최근 30일'], ['week', '이번 주'], ['month', '이번 달'], ['all', '전체'], ['custom', '직접 고르기']];
+/** 지난 시즌에서는 '최근'과 '이번'이 그 시즌의 마지막을 뜻한다. */
+export const rangeNames = (archived: boolean): [RangeKey, string][] => (archived ? RANGES.map(([k, n]) => [k, n.replace('최근', '마지막').replace('이번', '마지막')]) : RANGES);
 export type UnitKey = 'auto' | 'interval' | 'h1' | 'h3' | 'h6' | 'd1' | 'd3' | 'd4' | 'w1' | 'm1' | 'whole' | 'custom';
 export const UNITS: [UnitKey, string][] = [
   ['interval', '올린 파일마다'], ['h1', '1시간'], ['h3', '3시간'], ['h6', '6시간'], ['d1', '하루'], ['d3', '3일'], ['d4', '4일'], ['w1', '일주일'], ['m1', '한 달'],
@@ -97,8 +100,9 @@ export function autoUnit(hours: number): UnitKey {
   return hours <= 30 ? 'interval' : hours <= 4 * 24 ? 'h6' : hours <= 62 * 24 ? 'd1' : hours <= 400 * 24 ? 'w1' : 'm1';
 }
 
-export function resolveScope(ds: Dataset, c: Choice, tags: Tag[], s: Settings): Scope | { error: string } {
-  const [start, end] = rangeOf(ds, c, s);
+/** season을 주면 시즌 경계를 넘는 부분은 잘라낸다. */
+export function resolveScope(ds: Dataset, c: Choice, tags: Tag[], s: Settings, season?: Season): Scope | { error: string } {
+  let [start, end] = rangeOf(ds, c, s);
   if (end <= start) return { error: '끝이 시작보다 뒤여야 해요. 기간을 다시 골라 주세요.' };
   if (end <= ds.start || start >= ds.end) return { error: '고른 기간에는 올라온 자료가 없어요. 다른 기간을 골라 주세요.' };
   const unitKey = c.unit === 'auto' ? autoUnit((end - start) / HOUR) : c.unit;
@@ -112,6 +116,8 @@ export function resolveScope(ds: Dataset, c: Choice, tags: Tag[], s: Settings): 
   } catch (e) {
     return { error: (e as Error).message };
   }
+  // 칸은 원래 기준대로 나눈 뒤에 자른다. 먼저 자르면 '최근 …'의 마지막 칸이 꽉 차지 않는다.
+  if (season) [start, end] = [Math.max(start, season.after), Math.min(end, season.until)];
   const shown = clipPeriods(grid, start, end).filter(([, p]) => p.end > ds.start && p.start < ds.end);
   if (!shown.length) return { error: '이 기간에는 파일이 하나뿐이거나 없어서 비교할 수 없어요. 기간을 더 길게 골라 주세요.' };
   const partial = shown.map(([, p]) => isPartial(ds, p));
