@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// 동맹 통계 보안 규칙. Firebase 콘솔 → Firestore Database → 규칙에 전체를 붙여 넣고 '게시'를 누른다.
+//
+// 자료는 rooms/{비밀 키}/ 아래에만 있다. 비밀 키를 아는 사람(= 링크를 받은 사람)만 그 방을 쓸 수 있다.
+// 방 목록은 아무도 볼 수 없고, 방은 주인이 콘솔에서만 만든다. 여기에 적지 않은 것은 모두 거부된다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{room} {
+      // 짧은 키는 추측할 수 있으므로 방으로 인정하지 않는다.
+      function longKey() {
+        return room.matches('^[A-Za-z0-9]{32,64}$');
+      }
+      function isOpen() {
+        return longKey() && exists(/databases/$(database)/documents/rooms/$(room));
+      }
+      // 키를 정확히 아는 사람만 '방이 있는지'를 확인할 수 있다. 목록(list)과 만들기·고치기·지우기는 없다.
+      allow get: if longKey();
+
+      // 올린 파일 1개 = 문서 1개. t: 자료 시각, h: 내용 지문, n: 인원, f: 파일명, gz: 압축한 원본,
+      // on: 분석에 쓰는가(false면 휴지통), up: 올린 시각, rev: 마지막으로 바뀐 시각
+      match /files/{id} {
+        function lockPath(t) {
+          return /databases/$(database)/documents/rooms/$(room)/locks/$(t);
+        }
+        // 같은 시각의 자리는 하나뿐이다. 켜진 파일은 그 자리를 차지하고 있어야 한다.
+        function holdsLock(d) {
+          return getAfter(lockPath(d.t)).data.id == id;
+        }
+        function released(d) {
+          return !existsAfter(lockPath(d.t));
+        }
+        function validFile(d) {
+          return d.keys().hasOnly(['t', 'h', 'n', 'f', 'gz', 'on', 'up', 'rev'])
+            && d.keys().hasAll(['t', 'h', 'n', 'f', 'gz', 'on', 'up', 'rev'])
+            && d.t is string && d.t.matches('^20[0-9]{12}$')
+            && d.h is string && d.h.matches('^[0-9a-f]{64}$')
+            && id == d.t + '_' + d.h[0:16]
+            && d.n is int && d.n >= 1 && d.n <= 1000
+            && d.f is string && d.f.size() <= 300
+            && d.gz is bytes && d.gz.size() >= 20 && d.gz.size() <= 400000
+            && d.on is bool
+            && d.up == request.time && d.rev == request.time;
+        }
+        function onlyChanged(names) {
+          return request.resource.data.diff(resource.data).affectedKeys().hasOnly(names);
+        }
+
+        allow read: if isOpen();
+        allow create: if isOpen() && validFile(request.resource.data)
+          && (!request.resource.data.on || holdsLock(request.resource.data));
+        // 원본 내용은 고칠 수 없다. 할 수 있는 것은 아래 세 가지뿐이다.
+        allow update: if isOpen() && request.resource.data.rev == request.time && (
+          // 1) 휴지통에 넣기 / 되돌리기
+          (onlyChanged(['on', 'rev']) && resource.data.gz.size() > 0
+            && request.resource.data.on is bool && request.resource.data.on != resource.data.on
+            && (request.resource.data.on ? holdsLock(resource.data) : released(resource.data)))
+          // 2) 휴지통에 있는 파일의 내용을 완전히 비우기(껍데기는 남아 다른 기기에 '지워짐'을 알린다)
+          || (onlyChanged(['gz', 'rev']) && !resource.data.on && request.resource.data.gz.size() == 0)
+          // 3) 완전히 비운 파일을 다시 올리기
+          || (resource.data.gz.size() == 0 && validFile(request.resource.data)
+            && (!request.resource.data.on || holdsLock(request.resource.data)))
+        );
+      }
+
+      // 같은 시각에 두 파일이 켜지지 않게 하는 자리표
+      match /locks/{t} {
+        function fileAfter(id) {
+          return getAfter(/databases/$(database)/documents/rooms/$(room)/files/$(id)).data;
+        }
+        allow get: if isOpen();
+        allow create: if isOpen() && request.resource.data.keys().hasOnly(['id'])
+          && request.resource.data.id is string && request.resource.data.id.matches('^20[0-9]{12}_[0-9a-f]{16}$')
+          && fileAfter(request.resource.data.id).t == t && fileAfter(request.resource.data.id).on == true;
+        allow delete: if isOpen() && fileAfter(resource.data.id).on == false;
+      }
+
+      // 작계 꼬리표, 닉네임 연결, 설정
+      match /meta/{name} {
+        function validMeta(d) {
+          return d.keys().hasOnly(['json', 'rev']) && d.keys().hasAll(['json', 'rev'])
+            && d.json is string && d.json.size() >= 2 && d.json.size() <= 500000
+            && d.rev == request.time;
+        }
+        allow read: if isOpen();
+        allow create, update: if isOpen() && name in ['tags', 'links', 'settings'] && validMeta(request.resource.data);
+      }
+    }
+  }
+}

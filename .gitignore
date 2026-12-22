@@ -1,25 +1,28 @@
-# 실제 데이터 (절대 커밋 금지)
+# 실제 자료와 백업 (절대 커밋 금지)
 *.csv
 *.CSV
-data/
-demo_data/
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+*.zip
+/data/
+/demo_data/
+*.db*
 *.sqlite*
 
 # 비밀값
-.streamlit/secrets.toml
 .env
 .env.*
+*service-account*.json
+*firebase-adminsdk*.json
 
-# 파이썬
+# 만들어지는 것
+node_modules/
+dist/
+dist-e2e/
+*.log
+.firebase/
+
+# 첫 버전(파이썬)이 남긴 것
 .venv/
-venv/
 __pycache__/
-*.pyc
-.pytest_cache/
 
 # 편집기 / 운영체제
 .vscode/

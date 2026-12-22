@@ -1,0 +1,28 @@
+{
+  "name": "alliance-stats",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit",
+    "test": "vitest run --project unit",
+    "test:rules": "vitest run --project rules",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "firebase": "^13.5.1",
+    "preact": "^11.3.0"
+  }
+}
